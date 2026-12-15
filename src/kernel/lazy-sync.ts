@@ -24,7 +24,7 @@ const State = z.object({
 type SharedState = z.infer<typeof State>;
 
 export interface ToolAccess {
-  run<T>(body: () => T | Promise<T>, readOnly: boolean, sync?: boolean): Promise<Result<T, CacheError>>;
+  run<T>(body: () => T | Promise<T>, readOnly: boolean, sync?: boolean | "force"): Promise<Result<T, CacheError>>;
 }
 
 interface LazySyncOptions {
@@ -74,7 +74,11 @@ export function createLazySync(options: LazySyncOptions): ToolAccess {
   };
 
   return {
-    run<T>(body: () => T | Promise<T>, readOnly: boolean, sync = true): Promise<Result<T, CacheError>> {
+    run<T>(
+      body: () => T | Promise<T>,
+      readOnly: boolean,
+      sync: boolean | "force" = true,
+    ): Promise<Result<T, CacheError>> {
       return mutex.runExclusive(async () => {
         // This foreign-I/O boundary converts filesystem and callback rejections to
         // explicit errors; no caller may mistake a failed read for an empty plan.
@@ -118,10 +122,14 @@ export function createLazySync(options: LazySyncOptions): ToolAccess {
                 state.lastSuccess === 0 ||
                 now() < state.lastSuccess ||
                 now() - state.lastSuccess >= options.maxAgeMs;
-              if (sync && stale) {
+              if (sync && (stale || sync === "force")) {
                 // A completed local write is protected for the cloud propagation
                 // window across ALL processes. This is not a successful-sync stamp.
                 if (now() < state.writeUntil) {
+                  if (sync === "force")
+                    return err(
+                      failure("Recent changes are still propagating to Paprika Cloud; retry in up to 60 seconds."),
+                    );
                   if (state.dirty || state.lastSuccess === 0)
                     return err(failure("A previous write may be incomplete; retry after its propagation window."));
                 } else {

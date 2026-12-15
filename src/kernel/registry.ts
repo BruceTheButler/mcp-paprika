@@ -456,7 +456,20 @@ export async function buildKernel(
       ready: () => ready(),
     });
     // Hydration itself must not race an active writer deleting/renaming records.
-    unwrapAtBoot(await access.run(construct, true, false), "shared cache construction");
+    const hydrationStarted = performance.now();
+    infra.log.info("waiting for Paprika cache lease and hydration");
+    unwrapAtBoot(
+      await access.run(
+        async () => {
+          infra.log.info({ waitMs: Math.round(performance.now() - hydrationStarted) }, "hydrating Paprika cache");
+          await construct();
+        },
+        true,
+        false,
+      ),
+      "shared cache construction",
+    );
+    infra.log.info({ elapsedMs: Math.round(performance.now() - hydrationStarted) }, "Paprika cache hydrated");
   } else {
     await construct();
   }
@@ -491,6 +504,26 @@ export async function buildKernel(
 
   return {
     registerAll(server: McpServer): void {
+      const lazyAccess = access;
+      if (lazyAccess !== undefined) {
+        server.registerTool(
+          "refresh_from_cloud",
+          {
+            title: "Refresh from Paprika Cloud",
+            description:
+              "Fetch the latest Paprika Cloud changes even if the local cache is fresh. If recent writes are still propagating, retry when prompted.",
+            inputSchema: {},
+            annotations: { readOnlyHint: true },
+          },
+          async () => {
+            const result = await lazyAccess.run(() => undefined, true, "force");
+            return result.match(
+              () => ({ content: [{ type: "text" as const, text: "Paprika Cloud refresh completed." }] }),
+              (error) => ({ isError: true, content: [{ type: "text" as const, text: error.message }] }),
+            );
+          },
+        );
+      }
       for (const b of built) {
         // `writes` rides the per-session ctx (tools), not the boot/sync ctx — only
         // tools invoke chokepoints. Empty when the module assembled none.

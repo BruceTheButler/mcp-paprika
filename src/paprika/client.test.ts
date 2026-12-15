@@ -441,7 +441,9 @@ describe("PaprikaClient", () => {
   describe("getPhotoDownloadUrl() resolves a photo's presigned bytes URL", () => {
     it("returns the photo_url from the per-photo GET", async () => {
       server.use(
-        http.get(`${API_BASE}/photo/photo-1/`, () => {
+        http.post(AUTH_URL, () => HttpResponse.json({ result: { token: "photo-token" } })),
+        http.get(`${API_BASE}/photo/photo-1/`, ({ request }) => {
+          expect(request.headers.get("authorization")).toBe("Bearer photo-token");
           return HttpResponse.json({
             result: { uid: "photo-1", photo_url: "https://cdn.example.com/p.jpg?sig=abc" },
           });
@@ -455,7 +457,10 @@ describe("PaprikaClient", () => {
     });
 
     it("surfaces a 404 as a PaprikaAPIError", async () => {
-      server.use(http.get(`${API_BASE}/photo/gone/`, () => new HttpResponse(null, { status: 404 })));
+      server.use(
+        http.post(AUTH_URL, () => HttpResponse.json({ result: { token: "photo-token" } })),
+        http.get(`${API_BASE}/photo/gone/`, () => new HttpResponse(null, { status: 404 })),
+      );
 
       const client = new PaprikaClient("test@example.com", "password");
       const result = await client.getPhotoDownloadUrl("gone");

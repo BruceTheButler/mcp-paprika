@@ -199,6 +199,9 @@ export function resolvePrimaryDestination(opts: LoggerOptions): NodeJS.WritableS
     return process.stdout;
   }
 
+  // Use the existing stderr descriptor for a supervised stdio process.
+  if (opts.file === "-") return process.stderr;
+
   // stdio transport
   const isTTY = Boolean(process.stderr.isTTY);
   if (isTTY) {

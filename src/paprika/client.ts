@@ -529,7 +529,9 @@ export class PaprikaClient {
    * read (`listPhotos`) does not carry `photo_url`; only this per-photo read does.
    */
   getPhotoDownloadUrl(photoUid: string): ResultAsync<string, PaprikaClientError> {
-    return this.request("GET", `${API_BASE}/photo/${photoUid}/`, PHOTO_DOWNLOAD_SCHEMA).map((p) => p.photo_url);
+    const download = () =>
+      this.request("GET", `${API_BASE}/photo/${photoUid}/`, PHOTO_DOWNLOAD_SCHEMA).map((p) => p.photo_url);
+    return this.token ? download() : this.authenticate().andThen(download);
   }
 
   /**
@@ -785,6 +787,17 @@ export class PaprikaClient {
       try {
         response = await fetch(url, fetchInit);
       } catch (error) {
+        const [, , , scope, endpoint] = new URL(url).pathname.split("/");
+        this.log.warn(
+          {
+            method,
+            resource: scope === "sync" ? endpoint : scope,
+            attempt,
+            elapsedMs: Math.round(performance.now() - t0),
+            errorName: error instanceof Error ? error.name : undefined,
+          },
+          "Paprika cloud request failed before response headers",
+        );
         // undici throws a bare TypeError for network-level failures (DNS,
         // TCP reset, TLS handshake, abort). Re-throw as a retryable marker
         // so cockatiel's handleType policy applies the same backoff +

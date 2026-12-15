@@ -65,7 +65,7 @@ export function recipesSync(state: RecipeState): SyncContribution<RecipeState, n
           if (uidsToFetch.length === 0) {
             return okAsync({ ...acc, fetchedRecipes: [] as Array<Recipe> });
           }
-          log.debug({ count: uidsToFetch.length }, "fetching recipes");
+          log.info({ pending: uidsToFetch.length }, "Paprika recipe downloads pending");
           // Each recipe lands on its own — fetch, cache put, then store set — and the
           // batch settles without short-circuiting, so one rate-limited fetch can't
           // discard its siblings (#483). The put→set tie is load-bearing: `cache.put`
@@ -73,46 +73,85 @@ export function recipesSync(state: RecipeState): SyncContribution<RecipeState, n
           // set skipped would leave the index current but the store stale — and the
           // next cycle's diff, trusting the index, would never re-fetch it (Codex P1,
           // PR #270).
+          const started = performance.now();
+          let saved = 0;
+          let failed = 0;
+          const reportProgress = () =>
+            log.info(
+              {
+                saved,
+                failed,
+                pending: uidsToFetch.length - saved - failed,
+                total: uidsToFetch.length,
+                elapsedMs: Math.round(performance.now() - started),
+              },
+              "Paprika recipe download progress",
+            );
           const landings = client.fetchRecipes(uidsToFetch).map((fetch) =>
-            fetch.andThen((recipe) =>
-              cache.put(recipe).map(() => {
-                store.set(recipe);
+            fetch
+              .andThen((recipe) =>
+                cache
+                  .put(recipe)
+                  .andThen(() => cache.flush())
+                  .map(() => {
+                    store.set(recipe);
+                    return recipe;
+                  }),
+              )
+              .map((recipe) => {
+                saved += 1;
+                if (saved === 1) reportProgress();
                 return recipe;
+              })
+              .mapErr((error) => {
+                failed += 1;
+                return error;
               }),
-            ),
           );
-          return ResultAsync.fromSafePromise(Promise.all(landings)).andThen((settled) => {
-            const fetchedRecipes: Array<Recipe> = [];
-            const failures: Array<SyncError> = [];
-            for (const landing of settled) {
-              landing.match(
-                (recipe) => {
-                  fetchedRecipes.push(recipe);
-                },
-                (error) => {
-                  failures.push(error);
-                },
+          const progressTimer = setInterval(reportProgress, 10_000);
+          progressTimer.unref();
+          return ResultAsync.fromSafePromise(Promise.all(landings).finally(() => clearInterval(progressTimer))).andThen(
+            (settled) => {
+              reportProgress();
+              const fetchedRecipes: Array<Recipe> = [];
+              const failures: Array<SyncError> = [];
+              for (const landing of settled) {
+                landing.match(
+                  (recipe) => {
+                    fetchedRecipes.push(recipe);
+                  },
+                  (error) => {
+                    failures.push(error);
+                  },
+                );
+              }
+              log.info(
+                { downloaded: fetchedRecipes.length, failed: failures.length },
+                "Paprika recipe downloads settled",
               );
-            }
-            log.debug({ count: fetchedRecipes.length }, "fetched recipes");
 
-            const [firstFailure] = failures;
-            if (firstFailure === undefined) return okAsync({ ...acc, fetchedRecipes });
-            if (fetchedRecipes.length === 0) return errAsync(firstFailure);
+              const [firstFailure] = failures;
+              if (firstFailure === undefined) return okAsync({ ...acc, fetchedRecipes });
+              if (fetchedRecipes.length === 0) return errAsync(firstFailure);
 
-            // Partial progress: index what landed and flush it now, because the kernel
-            // skips its own flush for an aborted cycle. The next cycle's diff then asks
-            // only for what's still missing — even after a restart.
-            log.warn({ landed: fetchedRecipes.length, failed: failures.length }, "recipe fetch partially failed");
-            ctx.infra.indexEvents.emit({ type: "recipe-changed", recipes: fetchedRecipes });
-            return cache
-              .flush()
-              .andThen(() =>
-                errAsync(
-                  new PartialSyncError({ landed: fetchedRecipes.length, failed: failures.length, cause: firstFailure }),
-                ),
-              );
-          });
+              // Partial progress: index what landed and flush it now, because the kernel
+              // skips its own flush for an aborted cycle. The next cycle's diff then asks
+              // only for what's still missing — even after a restart.
+              log.warn({ landed: fetchedRecipes.length, failed: failures.length }, "recipe fetch partially failed");
+              ctx.infra.indexEvents.emit({ type: "recipe-changed", recipes: fetchedRecipes });
+              return cache
+                .flush()
+                .andThen(() =>
+                  errAsync(
+                    new PartialSyncError({
+                      landed: fetchedRecipes.length,
+                      failed: failures.length,
+                      cause: firstFailure,
+                    }),
+                  ),
+                );
+            },
+          );
         })
         .andThen((acc) =>
           // Remove deleted recipes, deleting each from the store as ITS cache

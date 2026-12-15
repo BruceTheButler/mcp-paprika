@@ -192,7 +192,8 @@ describe("recipe diff-and-fetch reconcile", () => {
       expect(state.recipe.store.get(a.uid)?.name).toBe("A");
       expect(state.recipe.store.get(b.uid)?.name).toBe("B");
       expect(state.recipe.store.get(c.uid)).toBeUndefined();
-      expect(flush).toHaveBeenCalledOnce();
+      // Each successful landing is checkpointed before the final partial-sync flush.
+      expect(flush).toHaveBeenCalledTimes(3);
       expect(state.recipe.store.hasSynced).toBe(false);
     });
 
